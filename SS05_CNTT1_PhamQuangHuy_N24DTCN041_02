@@ -1,0 +1,113 @@
+Nội dung Prompt sau khi tối ưu
+Vai trò: Hãy đóng vai trò là một Kiến trúc sư phần mềm (Software Architect) kiêm chuyên gia tối ưu hệ thống Java/Spring Boot có kinh nghiệm xử lý hệ thống phân tán chịu tải cao (High-throughput).
+
+Bối cảnh & Bài toán: Tôi đang xây dựng một dịch vụ gửi thông báo (Notification Service) qua Email và SMS cho khoảng 1 triệu người dùng khi có chiến dịch khuyến mãi lớn. Nếu xử lý đồng bộ (Synchronous) khi user thao tác, hệ thống chắc chắn sẽ bị nghẽn (Timeout). Tôi cần thiết kế một giải pháp xử lý bất đồng bộ (Asynchronous processing) để giải quyết vấn đề này.
+
+Nhiệm vụ & Kỹ thuật yêu cầu:
+
+Multiple Options: Hãy đề xuất ít nhất 3 phương án kiến trúc bất đồng bộ khác nhau có thể triển khai trong hệ sinh thái Spring Boot (ví dụ: @Async có cấu hình ThreadPool, Message Queue như RabbitMQ/Kafka, hoặc công nghệ tương đương).
+
+Trade-offs: Lập một bảng so sánh chi tiết giữa 3 phương án này dựa trên các tiêu chí: Độ phức tạp khi triển khai, Khả năng mở rộng (Scalability), Tính toàn vẹn/đảm bảo không mất tin nhắn (Reliability), và Khả năng kiểm soát luồng (Rate Limiting).
+
+Phân tích giả định (What-if Scenario): Đánh giá rủi ro và đưa ra kịch bản ứng phó cho trường hợp: "Nếu hệ thống gặp đỉnh tải đột biến (Spike Traffic) vượt quá 1 triệu request trong 5 phút, hoặc dịch vụ SMTP của bên thứ 3 bị sập/chậm, giải pháp nào sẽ sống sót tốt nhất và cơ chế xử lý lỗi (Retry/Dead Letter Queue) hoạt động ra sao?"
+
+Định dạng đầu ra: Hãy đưa ra bảng so sánh giải pháp trước, phân tích kịch bản giả định, sau đó viết đoạn mã cấu hình minh họa (Markdown code block) cho giải pháp mà bạn đánh giá là phù hợp nhất với bài toán này.
+
+2. Kết quả do AI sinh ra (Bảng so sánh kiến trúc & Mã nguồn minh họa)
+
+Phân tích giả định (What-if Scenario)
+Kịch bản 1 triệu request/5 phút: Phương án 1 (@Async) sẽ dễ làm cạn kiệt bộ nhớ RAM dẫn đến lỗi OutOfMemoryError (OOM). Phương án 2 và 3 sẽ bảo vệ hệ thống cốt lõi bằng cách lưu trữ toàn bộ 1 triệu yêu cầu vào hàng đợi an toàn, Server ứng dụng sẽ không bị sập.
+
+Dịch vụ Email/SMS bên thứ 3 bị lỗi: Sử dụng giải pháp Message Queue (RabbitMQ/Kafka) cho phép chúng ta cấu hình Dead Letter Queue (DLQ). Khi gửi thất bại, tin nhắn được đẩy vào vùng chờ, hệ thống tự động thiết kế cơ chế Exponential Backoff Retry (thử lại sau 1 phút, 5 phút, 15 phút) thay vì vứt bỏ thông báo của khách hàng.
+
+Mã nguồn minh họa: Cấu hình giải pháp tối ưu với RabbitMQ trong Spring Boot
+Để xử lý tải 1 triệu thông báo an toàn, giải pháp tích hợp RabbitMQ kèm theo cơ chế lưu trữ bền vững và Dead Letter Queue (DLQ) là tối ưu nhất về mặt chi phí và khả năng vận hành.
+
+Java
+import org.springframework.amqp.core.*;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+public class RabbitMQNotificationConfig {
+
+    public static final String NOTIFICATION_QUEUE = "campaign.notification.queue";
+    public static final String NOTIFICATION_EXCHANGE = "campaign.notification.exchange";
+    public static final String NOTIFICATION_ROUTING_KEY = "campaign.notification.routingKey";
+
+    public static final String NOTIFICATION_DLQ = "campaign.notification.dlq";
+    public static final String NOTIFICATION_DLX = "campaign.notification.dlx";
+    public static final String NOTIFICATION_DLQ_ROUTING_KEY = "campaign.notification.dlqRoutingKey";
+
+    // 1. Cấu hình Hàng đợi chính (Main Queue) tích hợp liên kết tới Hàng đợi chết (DLQ)
+    @Bean
+    public Queue mainNotificationQueue() {
+        return QueueBuilder.durable(NOTIFICATION_QUEUE)
+                .withArgument("x-dead-letter-exchange", NOTIFICATION_DLX) // Nếu lỗi/timeout, đẩy sang DLX
+                .withArgument("x-dead-letter-routing-key", NOTIFICATION_DLQ_ROUTING_KEY)
+                .build();
+    }
+
+    // 2. Cấu hình Exchange chính
+    @Bean
+    public DirectExchange mainNotificationExchange() {
+        return new DirectExchange(NOTIFICATION_EXCHANGE);
+    }
+
+    // 3. Binding hàng đợi chính với Exchange chính
+    @Bean
+    public Binding bindingMainQueue(Queue mainNotificationQueue, DirectExchange mainNotificationExchange) {
+        return BindingBuilder.bind(mainNotificationQueue)
+                .to(mainNotificationExchange)
+                .with(NOTIFICATION_ROUTING_KEY);
+    }
+
+    // 4. Cấu hình Hàng đợi chết (Dead Letter Queue - DLQ) để chứa các mail/sms lỗi
+    @Bean
+    public Queue deadLetterQueue() {
+        return QueueBuilder.durable(NOTIFICATION_DLQ).build();
+    }
+
+    // 5. Cấu hình Dead Letter Exchange (DLX)
+    @Bean
+    public DirectExchange deadLetterExchange() {
+        return new DirectExchange(NOTIFICATION_DLX);
+    }
+
+    // 6. Binding DLQ với DLX
+    @Bean
+    public Binding bindingDLQ(Queue deadLetterQueue, DirectExchange deadLetterExchange) {
+        return BindingBuilder.bind(deadLetterQueue)
+                .to(deadLetterExchange)
+                .with(NOTIFICATION_DLQ_ROUTING_KEY);
+    }
+}
+Java
+import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+@Service
+public class NotificationConsumer {
+
+    @Autowired
+    private RabbitTemplate rabbitTemplate;
+
+    // Định cấu hình đối tượng lắng nghe dữ liệu từ Queue, giới hạn dòng chảy (Prefetch) bằng file cấu hình application.properties
+    @RabbitListener(queues = RabbitMQNotificationConfig.NOTIFICATION_QUEUE, containerFactory = "prefetchContainerFactory")
+    public void processNotification(NotificationMessage message) {
+        try {
+            // Giả lập logic gọi API bên thứ 3 để gửi Email/SMS
+            sendEmailViaThirdParty(message);
+        } catch (Exception e) {
+            System.err.println("Gửi lỗi cho user: " + message.getUserId() + ". Tự động chuyển tiếp vào DLQ.");
+            // Ném ngoại lệ để RabbitMQ kích hoạt cơ chế dịch chuyển sang Dead Letter Queue
+            throw new AmqpRejectAndDontRequeueException(e);
+        }
+    }
+
+    private void sendEmailViaThirdParty(NotificationMessage message) throws Exception {
+        // Thực thi logic gửi tích hợp SMTP...
+    }
+}
